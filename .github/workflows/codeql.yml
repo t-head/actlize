@@ -1,0 +1,77 @@
+name: CodeQL
+
+# CodeQL runs here instead of default setup: GitHub rejects results from
+# advanced configurations while default setup is enabled, and default setup is
+# repo-wide so it cannot skip non-cpp branches. Default setup is disabled
+# once in repository settings; this workflow then covers every language.
+on:
+  push:
+    branches: [v0.5.0, v0.8.0, v1.0.0]
+  pull_request:
+    branches: [v0.5.0, v0.8.0, v1.0.0]
+  schedule:
+    - cron: '0 3 * * 1'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  detect:
+    name: Detect analyzable sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      has_cpp: ${{ steps.check.outputs.has_cpp }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=$(git ls-files | grep -Ec '\.(c|cc|cpp|cxx)$' || true)
+          echo "supported C/C++ sources: $count"
+          if [[ "$count" -gt 0 ]]; then
+            echo "has_cpp=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_cpp=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  analyze-interpreted:
+    name: Analyze (actions, python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: actions, python
+      - uses: github/codeql-action/analyze@v4
+
+  analyze-cpp:
+    name: Analyze (c-cpp)
+    needs: detect
+    # Branches without C/C++ sources give the C++ extractor nothing to scan;
+    # report the check as skipped instead of failing.
+    if: needs.detect.outputs.has_cpp == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: c-cpp
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
