@@ -1,47 +1,47 @@
-name: actlize checkin     # ① Workflow 名称（显示在 Actions 页面）
+name: actlize checkin     # ① Workflow name (shown on the Actions page)
 
-# ② 触发条件
+# ② Triggers
 on:
-  workflow_dispatch:                                       # 支持手动触发（网页/API）
+  workflow_dispatch:                                       # Allows manual runs (web UI / API)
   pull_request:
-    branches: ['v0.5.0', 'v0.8.0', 'v1.0.0']         # 目标分支决定运行哪个 actlize 版本
+    branches: ['v0.5.0', 'v0.8.0', 'v1.0.0']         # The target branch selects which actlize version runs
     types: [opened, synchronize, reopened]
   # push:
-  #   branches: ['feature/add-ci-workflow']                                       # 调试时打开
+  #   branches: ['feature/add-ci-workflow']                                       # Enable when debugging
 
-permissions:                    # ③ Token 权限
+permissions:                    # ③ Token permissions
   contents: read
   pull-requests: write
   statuses: write
 
 concurrency:
   group: ci-ppu-actlize-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true                 # 新运行自动取消旧的
+  cancel-in-progress: true                 # A new run cancels the previous one
 
 jobs:
   
-  # Stage 1: 密钥扫描预检（组织级 reusable workflow）
+  # Stage 1: secret scan precheck (org-level reusable workflow)
   precheck:
     name: Pre-check
     uses: t-head/.github/.github/workflows/user-precheck.yml@main
   # TODO: add smoketest if necessary
 
-  # Stage 2: AI 代码审查
+  # Stage 2: AI code review
   ai-code-review:
     name: AI Code Review (Copilot Gate)
     needs: precheck
     uses: t-head/.github/.github/workflows/ai-code-review.yml@main
     secrets: inherit
 
-  # Stage 3: 人工审批门禁
+  # Stage 3: human review gate
   human-review:
     name: Human Review Gate
     needs: ai-code-review
     uses: t-head/.github/.github/workflows/human-review.yml@main
     secrets: inherit
 
-  # Stage 4: actlize UT，按分支传入版本、runner 与 caselist
-  # ppu_type 同时是 build.sh 的 PPU SDK 参数（10500 → ppu0015，10000 → ppu0010）和 casecmd.json 的 key
+  # Stage 4: actlize UT; version, runner and caselist come from the branch config
+  # ppu_type is both the PPU SDK argument for build.sh (10500 -> ppu0015, 10000 -> ppu0010) and the casecmd.json key
   actlize-ut-tests-ppu:
     name: actlize 1.0.0 UT Tests PPU
     needs: human-review
