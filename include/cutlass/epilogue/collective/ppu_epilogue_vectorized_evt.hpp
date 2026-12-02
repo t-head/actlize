@@ -50,15 +50,120 @@ namespace collective {
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-/// Applies an element wise operation to all elements within the fragment
-/// and writes it out to destination storage.
-///
-/// Ways to generalize this:
-/// - CTA tile shape
-/// - vectorization requirements (GMEM)
-/// - vectoriz(able) transform()
-///
+namespace detail {
+
+template <class CopyAtom>
+struct PpuEvtCopyAlignment : cute::Int<CopyAtom::NumValDst> {
+  static constexpr bool kWholeElements = true;
+  static constexpr bool kAllowsNarrowFragment = false;
+};
+
+template <int Bits, class Element>
+struct PpuEvtCopyAlignment<
+    cute::Copy_Atom<cute::AutoVectorizingCopyWithAssumedAlignment<Bits>, Element>>
+    : cute::Int<Bits / cute::sizeof_bits_v<Element>> {
+  static constexpr bool kWholeElements = Bits % cute::sizeof_bits_v<Element> == 0;
+  static constexpr bool kAllowsNarrowFragment = true;
+};
+
+template <class SmemLayout, class TiledCopyS2R, class CopyAtom>
+struct PpuVectorDStore {
+  using Alignment = PpuEvtCopyAlignment<CopyAtom>;
+  static constexpr int kAlignmentD = Alignment::value;
+  static_assert(kAlignmentD > 0, "Legacy EVT copy alignment must be positive.");
+  static_assert(Alignment::kWholeElements,
+                "Legacy EVT copy alignment must contain whole output elements.");
+
+  // Inspect the same S2R partition used by compute_epilogue. A row-major
+  // scalar coordinate avoids repeated tuple evaluation in constexpr loops.
+  // These helpers emit no device instructions and preserve Arguments/Params.
+  static constexpr auto store_partition_layout() {
+    using namespace cute;
+    constexpr auto tile = make_shape(Int<size<0>(SmemLayout{})>{},
+                                     Int<size<1>(SmemLayout{})>{});
+    constexpr auto coordinates = make_counting_tensor(
+        make_layout(tile, make_stride(Int<size<1>(SmemLayout{})>{}, Int<1>{})));
+    constexpr auto divided = flat_divide(coordinates, tile);
+    return TiledCopyS2R::tidfrg_D(divided.layout());
+  }
+
+  static constexpr bool is_store_shape_safe(int rows, int cols) {
+    using namespace cute;
+    if (rows <= 0 || cols <= 0) return false;
+    constexpr int sm = size<0>(SmemLayout{}), sn = size<1>(SmemLayout{});
+    constexpr auto partition = store_partition_layout();
+    constexpr auto layout = coalesce(partition);
+    constexpr int threads = size<0>(partition), fragment = size<1>(partition);
+    constexpr int groups = size(partition) / (threads * fragment);
+    // A proven aligned row vector cannot cross an aligned column boundary.
+    // Keep the exact partition fallback for other fragment layouts and tails.
+    if (is_row_vector_partition() && cols % kAlignmentD == 0) return true;
+    const int rm = rows % sm == 0 ? sm : rows % sm;
+    const int rn = cols % sn == 0 ? sn : cols % sn;
+    for (int group = 0; group < groups; ++group)
+      for (int tid = 0; tid < threads; ++tid) {
+        const int base = tid + threads * fragment * group;
+        const int first = layout(base);
+        if (first / sn < rm && first % sn < rn)
+          for (int v = 1; v < fragment; ++v) {
+            const int current = layout(base + threads * v);
+            if (current / sn >= rm || current % sn >= rn) return false;
+          }
+      }
+    return true;
+  }
+
+  static constexpr bool is_row_vector_partition() {
+    using namespace cute;
+    constexpr int sm = size<0>(SmemLayout{}), sn = size<1>(SmemLayout{});
+    constexpr auto partition = store_partition_layout();
+    constexpr auto vector = coalesce(get<1>(partition));
+    if constexpr (size(vector) != kAlignmentD || rank(vector) != 1) {
+      return false;
+    } else {
+      if (sn % kAlignmentD || (kAlignmentD > 1 && stride<0>(vector) != 1)) return false;
+      // Every non-vector layout basis must preserve vector alignment. Together
+      // with the unit-stride vector mode and the tile bound, this proves all
+      // fragments without constexpr work proportional to the tile area.
+      constexpr auto bases = flatten(make_layout(remove<1>(partition.shape()),
+                                                  remove<1>(partition.stride())));
+      bool aligned = true;
+      int maximum = 0;
+      for_each(make_seq<rank(bases)>{}, [&](auto mode) {
+        constexpr int i = decltype(mode)::value;
+        constexpr int extent = size<i>(bases), step = stride<i>(bases);
+        if (extent <= 0 || step < 0 || (extent > 1 && step % kAlignmentD)) aligned = false;
+        maximum += (extent - 1) * step;
+      });
+      return aligned && maximum + kAlignmentD - 1 < sm * sn;
+    }
+  }
+
+protected:
+  template <int FragmentSize, class M, class N>
+  CUTLASS_DEVICE static void validate() {
+    using namespace cute;
+    // Auto-vectorizing copies cap the vector width to the contiguous fragment.
+    static_assert(FragmentSize > 0 &&
+                  (FragmentSize % kAlignmentD == 0 ||
+                   (Alignment::kAllowsNarrowFragment && kAlignmentD % FragmentSize == 0)),
+                  "Legacy EVT fragment width must match output alignment.");
+    // Dynamic dimensions still require a caller-side eligibility check.
+    constexpr int StaticM = is_static<M>::value ? M{} : size<0>(SmemLayout{});
+    constexpr int StaticN = is_static<N>::value ? N{} : size<1>(SmemLayout{});
+    static_assert((!is_static<M>::value && !is_static<N>::value) ||
+                  is_store_shape_safe(StaticM, StaticN),
+                  "Legacy EVT static tail does not match its writeback fragment alignment.");
+  }
+
+  template <int, class Src, class Dst, class Coords, class Residue>
+  CUTLASS_DEVICE static void store(Src const& src, Dst dst, Coords const&, Residue const&) {
+    cute::copy(CopyAtom{}, src, dst);
+  }
+};
+
 template <
+  template <class, class, class> class DStorePolicy,
   class StrideC_,
   class StrideD_,
   class FusionCallbacks_,
@@ -67,9 +172,10 @@ template <
   class TiledCopyS2R_,
   class CopyAtomR2G_,
   class EpilogueScheduleType_,
-  class CopyAtomG2R_ = CopyAtomR2G_
+  class CopyAtomG2R_
 >
-class EpilogueEvt {
+class PpuEpilogueEvtImpl : public DStorePolicy<SmemLayout_, TiledCopyS2R_, CopyAtomR2G_> {
+  using DStore = DStorePolicy<SmemLayout_, TiledCopyS2R_, CopyAtomR2G_>;
 public:
   //
   // Type Aliases
@@ -127,7 +233,6 @@ public:
 
   // Device side epilogue params
   // different to Arguments, construct thread params in kernel
-  // gemm_configs will always use EpilogueEvt
   // both aiu/cutlass gemm will force use rtc since evt params is hard to construct in static
   struct Params {
     typename FusionCallbacks::Params thread{};
@@ -228,7 +333,7 @@ public:
   }
 
   CUTLASS_HOST_DEVICE
-  EpilogueEvt(Params const& params_, SharedStorage& shared_tensors)
+  PpuEpilogueEvtImpl(Params const& params_, SharedStorage& shared_tensors)
       : params(params_), fusion_callbacks(params_.thread, shared_tensors.thread) {}
 
   CUTLASS_DEVICE
@@ -279,7 +384,7 @@ public:
       ProblemShapeMNKL problem_shape_mnkl,
       BlockShapeMNK blk_shape_MNK,
       BlockCoordMNKL blk_coord_mnkl,
-      cute::Tensor<FrgEngine,FrgLayout> const& accumulators,                   // (MMA,MMA_M,MMA_N)
+      cute::Tensor<FrgEngine,FrgLayout> const& accumulators,
       TiledMma tiled_mma,
       ResidueMNK residue_mnk,
       int thread_idx,
@@ -353,10 +458,9 @@ public:
 
     CUTE_STATIC_ASSERT(size<1>(tCaC) % size<3>(tDgC) == 0);  // TILE_M divides MMA_M
     CUTE_STATIC_ASSERT(size<2>(tCaC) % size<4>(tDgC) == 0);  // TILE_N divides MMA_N
-    // TiledCopyS2R::TiledNumThr is block size, size<0>(typename TiledMma::AtomLayoutC_TV{}) is warp size, why should be equal?????
-    // CUTE_STATIC_ASSERT(typename TiledCopyS2R::TiledNumThr{} == size<0>(typename TiledMma::AtomLayoutC_TV{}));
 
     constexpr int EvtFragSize = size(tDrAcc(_,0,0));
+    DStore::template validate<EvtFragSize, decltype(M), decltype(N)>();
     // frag for one epilogue outer loop
     Tensor evt_c_tensor = make_tensor<ElementC>(take<0,3>(shape(tDgC)));
 
@@ -365,8 +469,8 @@ public:
     Tensor mD_crd = make_identity_tensor(make_shape(M,N));                                                     // (M,N)
     Tensor cD_mn = local_tile(mD_crd, take<0,2>(blk_shape_MNK), make_coord(m_coord, n_coord));          // (CTA_M,CTA_N)
     using EpilogueTile = decltype(shape(coalesce(make_layout(shape(SmemLayout{})), Step<_1, _1>{})));
-    // The visitor partitions its gmem operands with `tiled_s2r`, 
-    // so the coordinate tensor handed to it must use the same thread/value map. 
+    // The visitor partitions its gmem operands with `tiled_s2r`,
+    // so the coordinate tensor handed to it must use the same thread/value map.
     Tensor tCcD_mn = tD.partition_S(flat_divide(cD_mn, EpilogueTile{}));              // (S2R,S2R_M,S2R_N,EPI_M,EPI_N)
 
     // Relative coordinate tensors (static)
@@ -402,7 +506,7 @@ public:
     // Pre-loop fusion callback entry point
     cst_callbacks.begin();
 
-    // Check https://github.com/ColfaxResearch/cfx-article-src/blob/master/evt/node_types.md for various nodes(very helpful)
+    auto residue_mn = take<0,2>(residue_mnk);
     // For each tiling needed for SmemLayout to cover shape(gD)
     CUTLASS_PRAGMA_UNROLL
     for (int step_m = 0; step_m < size<2>(cDt); ++step_m)
@@ -451,7 +555,7 @@ public:
             CUTLASS_PRAGMA_UNROLL
             for (int n = 0; n < size<2>(tDgDmn); ++n)
             {
-              if (elem_less(tDcDmn(0,m,n), take<0,2>(residue_mnk))) {
+              if (elem_less(tDcDmn(0,m,n), residue_mn)) {
                 // CopyAtomR2G is Vector Copy which can also used for G2R
                 // copy(CopyAtomR2G{}, tDgC(_,m,n,step_m,step_n), evt_c_tensor(_,m,n));
                 copy_g2r_ldcs(CopyAtomG2R{}, tDgC(_,m,n,step_m,step_n), evt_c_tensor(_,m,n));
@@ -473,9 +577,8 @@ public:
           for (int n = 0; n < size<2>(tDgDmn); ++n)
           {
             int sub_loop_idx = m * size<2>(tDgDmn) + n;
-            // Predication
-            if (get<0>(tDcDmn(0,m,n)) < get<0>(residue_mnk) &&
-                get<1>(tDcDmn(0,m,n)) < get<1>(residue_mnk))
+            // Both DStore policies receive a fragment whose first element is in bounds.
+            if (elem_less(tDcDmn(0,m,n), residue_mn))
             {
               // run evt
               Tensor tDrAcc_array = recast<Array<ElementAccumulator, EvtFragSize>>(tDrAcc(_,m,n));
@@ -483,7 +586,8 @@ public:
               // run output op for all regs in cur epi loop
               // corresponds to multiple vmem.st
               tDrD_array[0] = cst_callbacks.visit(tDrAcc_array[0], sub_loop_idx, step_m, step_n);
-              copy(CopyAtomR2G{}, tDrD(_,m,n), tDgDmn(_,m,n));
+              DStore::template store<EvtFragSize>(tDrD(_,m,n), tDgDmn(_,m,n),
+                  tDcDmn(_,m,n), residue_mn);
             }
           }
         }
@@ -505,6 +609,28 @@ private:
   FusionCallbacks fusion_callbacks;
 };
 
+} // namespace detail
+
+template <
+  class StrideC_,
+  class StrideD_,
+  class FusionCallbacks_,
+  class SmemLayout_,
+  class CopyAtomR2S_,
+  class TiledCopyS2R_,
+  class CopyAtomR2G_,
+  class EpilogueScheduleType_,
+  class CopyAtomG2R_ = CopyAtomR2G_
+>
+class EpilogueEvt : public detail::PpuEpilogueEvtImpl<
+    detail::PpuVectorDStore, StrideC_, StrideD_, FusionCallbacks_, SmemLayout_,
+    CopyAtomR2S_, TiledCopyS2R_, CopyAtomR2G_, EpilogueScheduleType_, CopyAtomG2R_> {
+  using Base = detail::PpuEpilogueEvtImpl<
+      detail::PpuVectorDStore, StrideC_, StrideD_, FusionCallbacks_, SmemLayout_,
+      CopyAtomR2S_, TiledCopyS2R_, CopyAtomR2G_, EpilogueScheduleType_, CopyAtomG2R_>;
+public:
+  using Base::Base;
+};
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
