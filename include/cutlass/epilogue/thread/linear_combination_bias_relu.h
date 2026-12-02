@@ -261,7 +261,12 @@ struct ArrayMaximum<bfloat16_t, ElementsPerAccess> {
 
 
     PtgType rhs_raw = reinterpret_cast<PtgType const &>(rhs);
+#if defined(__HGGCCC_VER_MAJOR__) && defined(__HGGCCC_VER_MINOR__) && \
+    (__HGGCCC_VER_MAJOR__ > 2 || (__HGGCCC_VER_MAJOR__ == 2 && __HGGCCC_VER_MINOR__ >= 3))
+    PtgTypeV2 rhs_pair = __hg_bfloat162bfloat162(rhs_raw);
+#else
     PtgTypeV2 rhs_pair = __bfloat162bfloat162(rhs_raw);
+#endif
 
     PtgTypeV2 const *lhs_ptr = reinterpret_cast<PtgTypeV2 const *>(lhs.raw_data());
     PtgTypeV2       *res_ptr = reinterpret_cast<PtgTypeV2 *>(result.raw_data());
