@@ -261,7 +261,15 @@ struct ArrayMaximum<bfloat16_t, ElementsPerAccess> {
 
 
     NvType rhs_raw = reinterpret_cast<NvType const &>(rhs);
+    // PPU SDK 2.3 renamed the bf16 broadcast builtin; missing version macros
+    // keep the 2.2 name, matching this header's historical behavior.
+#if defined(__HGGCCC_VER_MAJOR__) && defined(__HGGCCC_VER_MINOR__) && \
+    (__HGGCCC_VER_MAJOR__ > 2 || \
+     (__HGGCCC_VER_MAJOR__ == 2 && __HGGCCC_VER_MINOR__ >= 3))
+    NvTypeV2 rhs_pair = __hg_bfloat162bfloat162(rhs_raw);
+#else
     NvTypeV2 rhs_pair = __bfloat162bfloat162(rhs_raw);
+#endif
 
     NvTypeV2 const *lhs_ptr = reinterpret_cast<NvTypeV2 const *>(lhs.raw_data());
     NvTypeV2       *res_ptr = reinterpret_cast<NvTypeV2 *>(result.raw_data());
