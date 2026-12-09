@@ -50,7 +50,8 @@ namespace cutlass::gemm::collective {
 template <
     class EngineAccum,
     class LayoutAccum,
-    typename ElementMmaAcc = int32_t>
+    typename ElementMmaAcc = int32_t,
+    bool MergeExponent = false, bool DynamicMerge = false, bool ReuseNPair = false>
 struct MixAccumulation {
 
   using TensorAccum = cute::Tensor<EngineAccum, LayoutAccum>;
@@ -61,6 +62,7 @@ struct MixAccumulation {
   static_assert(is_rmem<TensorAccum>::value , "Accumulator tensor must be rmem resident.");
 
 private:
+  bool scale_merge_safe_ = false;
   TensorAccum& accum_;
   TensorMmaAcc accum_temp_;
 
@@ -114,13 +116,49 @@ private:
     static_assert(compatible(LayoutAccum{}.shape(), LayoutScaleA{}.shape()), "Accumulator and scaleA must have compatible shape.");
     static_assert(compatible(LayoutAccum{}.shape(), LayoutScaleB{}.shape()), "Accumulator and scaleB must have compatible shape.");
 
-    CUTLASS_PRAGMA_UNROLL
-    for (int i = 0; i < size(accum_); ++i) {
-      accum_(i) += accum_temp_(i) * (scaleA(i) * scaleB(i));
+#if defined(CUTLASS_PPU_SEGMENTED_K32) && CUTLASS_PPU_SEGMENTED_K32
+    if (MergeExponent || (DynamicMerge && scale_merge_safe_)) {
+      // This template requires every B scale to be equal within each N32
+      // group. A native MMA atom is N16-aligned, so all of its columns
+      // share one B power. Reuse the combined scale across those outputs.
+      // The preparation scan also bounds both UE8M0 codes to [73,177].
+      // Finite E4M3 K32 partial sums are multiples of 2^-18 and below 2^23;
+      // both powers in [2^-54,2^50] keep intermediates normal and exact.
+      // Outside this proven range the caller selects the original order.
+      auto a_slice=scaleA(cute::_,cute::_,cute::_0{});
+      auto merged=cute::make_tensor<float>(a_slice.layout());
+      CUTLASS_PRAGMA_UNROLL
+      for (int n=0;n<size<2>(accum_);++n) {
+        // Reuse an identical power product, preserving the original FMA order.
+        // The caller proves N16 stride and N32 alignment; this branch already
+        // proves current-input B scale equality and safe exponent bounds.
+        if (!ReuseNPair || (n % 2 == 0)) {
+          const uint32_t b_power=__float_as_uint(scaleB(cute::_0{},cute::_0{},n));
+          CUTLASS_PRAGMA_UNROLL
+          for (int i=0;i<size(filter_zeros(a_slice));++i)
+            filter_zeros(merged)(i)=__uint_as_float(__float_as_uint(filter_zeros(a_slice)(i))+b_power-0x3f800000u);
+        }
+        CUTLASS_PRAGMA_UNROLL
+        for (int m=0;m<size<1>(accum_);++m) {
+          CUTLASS_PRAGMA_UNROLL
+          for (int i=0;i<size<0>(accum_);++i)
+            accum_(i,m,n)=__fmaf_rn(accum_temp_(i,m,n),merged(i,m),accum_(i,m,n));
+        }
+      }
+    } else {
+      CUTLASS_PRAGMA_UNROLL
+      for (int i=0;i<size(accum_);++i)
+        accum_(i)=__fmaf_rn(__fmul_rn(accum_temp_(i),scaleA(i)),scaleB(i),accum_(i));
     }
+#else
+    CUTLASS_PRAGMA_UNROLL
+    for (int i=0;i<size(accum_);++i)
+      accum_(i)+=accum_temp_(i)*(scaleA(i)*scaleB(i));
+#endif
   }
 
 public:
+  CUTLASS_DEVICE void set_scale_merge_safe(bool safe) { scale_merge_safe_ = safe; }
   CUTLASS_DEVICE
   MixAccumulation(
       TensorAccum &accum,

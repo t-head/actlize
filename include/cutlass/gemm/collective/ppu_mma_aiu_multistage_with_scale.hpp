@@ -31,6 +31,10 @@
  **************************************************************************************************/
 
 #pragma once
+// CUTLASS_PPU_SEGMENTED_K32 enables a K-major A layout with 256 FP8
+// elements per segment and a 384-element physical segment pitch.
+// CUTLASS_PPU_SEGMENTED_SCALE_REUSE enables per-tile scale reuse when the
+// caller supplies the scale flags described in load_init().
 
 #include "cutlass/cutlass.h"
 
@@ -130,7 +134,8 @@ struct CollectiveMma<
   static_assert(ScaleGranularityK % size<2>(typename TiledMma::AtomShape_MNK{}) == 0);
 
   static constexpr int ScalePromotionInterval = ScaleGranularityK / size<2>(typename TiledMma::AtomShape_MNK{});
-  static_assert(ScalePromotionInterval % 4 == 0, "ScalePromotionInterval must be a multiple of 4.");
+  static_assert(ScalePromotionInterval == 1 || ScalePromotionInterval % 4 == 0,
+                "ScalePromotionInterval must be one or a multiple of four.");
   static constexpr int ScaleMsPerTile = cute::ceil_div(size<0>(TileShape{}), Int<ScaleGranularityM>{});
   static constexpr int ScaleNsPerTile = cute::ceil_div(size<1>(TileShape{}), Int<ScaleGranularityN>{});
   static constexpr int ScaleKsPerTile = cute::ceil_div(size<2>(TileShape{}), Int<ScaleGranularityK>{});
@@ -233,6 +238,12 @@ struct CollectiveMma<
     return implementable;
   }
 
+#if defined(CUTLASS_PPU_SEGMENTED_K32) && CUTLASS_PPU_SEGMENTED_K32
+  int raw_m0, raw_n0;
+#if defined(CUTLASS_PPU_SEGMENTED_SCALE_REUSE) && CUTLASS_PPU_SEGMENTED_SCALE_REUSE
+  bool segmented_scale_safe;
+#endif
+#endif
   template <class ProblemShape_MNKL, class BlockCoord_MNKL>
   CUTLASS_DEVICE auto
   load_init(ProblemShape_MNKL const& problem_shape_MNKL, BlockCoord_MNKL const& blk_coord_mnkl, Params const& params) {
@@ -240,6 +251,32 @@ struct CollectiveMma<
 
     auto [M,N,K,L] = problem_shape_MNKL;
     auto [m_coord, n_coord, _, l_coord] = blk_coord_mnkl;
+#if defined(CUTLASS_PPU_SEGMENTED_K32) && CUTLASS_PPU_SEGMENTED_K32
+    static_assert(size<2>(TileShape{}) == 128);
+    raw_m0 = m_coord * size<0>(TileShape{});
+    raw_n0 = n_coord * size<1>(TileShape{});
+#if defined(CUTLASS_PPU_SEGMENTED_SCALE_REUSE) && CUTLASS_PPU_SEGMENTED_SCALE_REUSE
+    // The caller appends uint32_t flags after the padded A scale matrix.
+    // Each flag covers 32 rows and 2048 K elements. A groups precede B groups
+    // and zero marks a group with compatible scale values.
+    const int chunks=(K+2047)/2048, a_groups=(M+31)/32;
+    auto flags=reinterpret_cast<uint32_t const*>(params.ptr_scale_A+
+        int64_t((M+3)/4*4)*(K/32));
+    bool safe=true;
+    const int a_first=raw_m0/32, a_last=(min(M,raw_m0+int(size<0>(TileShape{})))+31)/32;
+    const int b_first=raw_n0/32, b_last=(min(N,raw_n0+int(size<1>(TileShape{})))+31)/32;
+    const int count=((a_last-a_first)+(b_last-b_first))*chunks;
+    for (int i=int(threadIdx.x)%32;i<count;i+=32) {
+      const int group=i/chunks, chunk=i%chunks;
+      const int row_group=group<a_last-a_first ? a_first+group : a_groups+b_first+group-(a_last-a_first);
+      safe &= flags[int64_t(row_group)*chunks+chunk]==0;
+    }
+    segmented_scale_safe=__all_sync(0xffffffffu,safe);
+#endif
+    const auto physical_k = K / 256 * 384;
+#else
+    const auto physical_k = K;
+#endif
 
     using TilerA = typename GmemTiledCopyA::Tiler_MN;
     using TilerB = typename GmemTiledCopyB::Tiler_MN;
@@ -247,7 +284,7 @@ struct CollectiveMma<
     static constexpr bool TransA = is_static<decltype(get<1>(params.dA))>::value ? false : true;
     static constexpr bool TransB = is_static<decltype(get<1>(params.dB))>::value ? false : true;
 
-    gmem_tiled_copy_A.desc_.template init<ElementA, TransA, get<0>(TilerA{}), get<1>(TilerA{})>(nullptr, M, K, params.dA);
+    gmem_tiled_copy_A.desc_.template init<ElementA, TransA, get<0>(TilerA{}), get<1>(TilerA{})>(nullptr, M, physical_k, params.dA);
     gmem_tiled_copy_B.desc_.template init<ElementB, TransB, get<0>(TilerB{}), get<1>(TilerB{})>(nullptr, N, K, params.dB);
 
     // update desc.ptr to current batch, use y_offset as batch will cause smaller bit wide
@@ -255,7 +292,7 @@ struct CollectiveMma<
     // gmem_tiled_copy_B.desc_.gmem_ptr += batch_idx * get<2>(params.dB) * sizeof(ElementB);
 
     // load init A
-    Tensor mA_mkl = make_tensor(make_gmem_ptr(params.ptr_A), make_shape(M,K,L), params.dA);   // (m,k,l)
+    Tensor mA_mkl = make_tensor(make_gmem_ptr(params.ptr_A), make_shape(M,physical_k,L), params.dA);   // (m,k,l)
     Tensor mA_mk = make_mix_tensor_like(mA_mkl(_,_,l_coord));                                 // (m,k)
     Tensor gA = local_tile(mA_mk, TileShape{}, take<0,3>(blk_coord_mnkl), Step<_1, X,_1>{});  // (BLK_M,BLK_K,k)
 
@@ -304,6 +341,36 @@ struct CollectiveMma<
   >
   CUTLASS_DEVICE void
   operator() (
+      Params const& mainloop_params,
+      cute::tuple<Ts...> const& load_inputs,
+      FrgTensorC &accum,
+      KTileIterator k_tile_iter, int k_tile_count,
+      int thread_idx,
+      char *smem_buf)
+  {
+#if defined(CUTLASS_PPU_SEGMENTED_K32) && CUTLASS_PPU_SEGMENTED_K32 && \
+    defined(CUTLASS_PPU_SEGMENTED_SCALE_REUSE) && CUTLASS_PPU_SEGMENTED_SCALE_REUSE
+    constexpr int FragmentElements = size<0>(TileShape{}) * size<1>(TileShape{}) / NumThreadsPerCTA;
+    if constexpr (FragmentElements >= 32 && !WarpInterleaving) {
+      run_mainloop<false,true>(mainloop_params,load_inputs,accum,k_tile_iter,k_tile_count,thread_idx,smem_buf);
+    } else if (segmented_scale_safe) {
+      run_mainloop<true>(mainloop_params,load_inputs,accum,k_tile_iter,k_tile_count,thread_idx,smem_buf);
+    } else {
+      run_mainloop<false>(mainloop_params,load_inputs,accum,k_tile_iter,k_tile_count,thread_idx,smem_buf);
+    }
+#else
+    run_mainloop<false>(mainloop_params,load_inputs,accum,k_tile_iter,k_tile_count,thread_idx,smem_buf);
+#endif
+  }
+
+  template <
+    bool MergeExponent, bool DynamicMerge = false,
+    class... Ts,
+    class FrgTensorC,
+    class KTileIterator
+  >
+  CUTLASS_DEVICE void
+  run_mainloop (
       Params const& mainloop_params,
       cute::tuple<Ts...> const& load_inputs,
       FrgTensorC &accum,
@@ -366,7 +433,12 @@ struct CollectiveMma<
     auto copy_to_tsm = [&](auto producer_tag, int k_pipe_write, int k_idx) {
       constexpr int ProducerWarpIdx = decltype(producer_tag)::value;
       if constexpr (ProducerWarpIdx == 0) {
+#if defined(CUTLASS_PPU_SEGMENTED_K32) && CUTLASS_PPU_SEGMENTED_K32
+        // K128 tile indices 0,1,3,4,... skip each 128-byte physical hole.
+        copy(gmem_tiled_copy_A, tAgA(_,_,_,k_idx+k_idx/2), tAsA(_,_,_,k_pipe_write));
+#else
         copy(gmem_tiled_copy_A, tAgA(_,_,_,k_idx), tAsA(_,_,_,k_pipe_write));
+#endif
         copy(gmem_tiled_copy_B, tBgB(_,_,_,k_idx), tBsB(_,_,_,k_pipe_write));
       } else if constexpr (ProducerWarpIdx == 1 || ProducerWarpIdx == 2) {
         if constexpr (ProducerWarpIdx == 2) {
@@ -411,7 +483,21 @@ struct CollectiveMma<
 
     using EngineAccum =  typename FrgTensorC::engine_type;
     using LayoutAccum =  typename FrgTensorC::layout_type;
-    MixAccumulation<EngineAccum, LayoutAccum, ElementAccumulator> accumulation(accum, ScalePromotionInterval, size<2>(tCrA));
+    // Adjacent N16 fragments share one proven N32 scale only when there
+    // is a single N warp. With two N warps, fragment stride is N32 instead.
+#if defined(CUTLASS_PPU_SEGMENTED_K32) && CUTLASS_PPU_SEGMENTED_K32
+    constexpr bool ReuseNPair = size<1>(typename TiledMma::AtomShape_MNK{}) == 16 &&
+        size<2>(typename TiledMma::ThrLayoutVMNK{}) == 1 &&
+        size<1>(TileShape{}) % 32 == 0;
+#else
+    constexpr bool ReuseNPair = false;
+#endif
+    MixAccumulation<EngineAccum, LayoutAccum, ElementAccumulator, MergeExponent, DynamicMerge, ReuseNPair> accumulation(accum, ScalePromotionInterval, size<2>(tCrA));
+#if defined(CUTLASS_PPU_SEGMENTED_K32) && CUTLASS_PPU_SEGMENTED_K32 && \
+    defined(CUTLASS_PPU_SEGMENTED_SCALE_REUSE) && CUTLASS_PPU_SEGMENTED_SCALE_REUSE
+    if constexpr (DynamicMerge) accumulation.set_scale_merge_safe(segmented_scale_safe);
+#endif
+
 
     //
     // Copy Atom retiling
@@ -589,8 +675,14 @@ struct CollectiveMma<
           }
           if constexpr (ScaleKsPerTile > 1) {
             if (k_block_next % K_BLOCK_GROUP == 0) {    // ctaK = 256
+              // A/B advance their read pipe after the first copy block. All
+              // scale groups of the current tile must still use its old pipe.
+              // Only scale zero of the next tile uses the advanced reader.
+              if constexpr (ScalePromotionInterval == 1) {
+                if (k_block_next == 0) smem_scale_pipe_read = smem_pipe_read;
+              }
               process_scale_and_copy(smem_scale_pipe_read, k_block_next / K_BLOCK_GROUP * ScaleGranularityK);
-              smem_scale_pipe_read = smem_pipe_read;
+              if constexpr (ScalePromotionInterval != 1) smem_scale_pipe_read = smem_pipe_read;
             }
           } else {                                      // ctaK = 128
             if (k_block_next == 0) {
