@@ -645,6 +645,132 @@ struct cp_async_nan<16, CacheOperation::Global> {
     #endif
   }
 };
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+/// Partial specialization
+template <
+    /// Size of the access in bytes
+    int SizeInBytes>
+struct cp_async<SizeInBytes, CacheOperation::ReadOnly> {
+
+  /// Copy
+  CUTLASS_DEVICE
+  cp_async(void *smem_ptr, void const *global_ptr, bool pred_guard = true) {
+    #if PPU_CP_ASYNC_ACTIVATED
+
+      static_assert(SizeInBytes == 16,
+        "ppu.cp.async only supports CacheOperation::ReadOnly when access size is 16B.");
+
+      unsigned smem_int_ptr = cutlass_get_smem_pointer(smem_ptr);
+      cutlass::arch::synclog_emit_cp_async(__LINE__, smem_int_ptr, global_ptr, pred_guard, SizeInBytes);
+
+      asm volatile(
+          "{\n"
+          "  .reg .pred p;\n"
+          "  ppu.cmpp.ne.b32 p, %0, 0;\n"
+#if CUTLASS_ENABLE_L2_PREFETCH
+          "  @p ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_PRED_MODIFIER ".shared.global.LLC::128B [%1], [%2], %3;\n"
+#else
+          "  @p ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_PRED_MODIFIER ".shared.global [%1], [%2], %3;\n"
+#endif
+          "}\n" ::"r"((int)pred_guard),
+          "r"(smem_int_ptr), "l"(global_ptr), "n"(SizeInBytes));
+
+    #else
+      using AccessType  = Array<uint8_t, SizeInBytes>;
+
+      if (pred_guard) {
+        *static_cast<AccessType *>(smem_ptr) = *static_cast<AccessType const *>(global_ptr);
+      }
+    #endif
+  }
+};
+
+/// Partial specialization
+template <
+    /// Size of the access in bytes
+    int SizeInBytes>
+struct cp_async_zfill<SizeInBytes, CacheOperation::ReadOnly> {
+
+  /// Copy with zero fill
+  CUTLASS_DEVICE
+  cp_async_zfill(void *smem_ptr, void const *global_ptr, bool pred_guard = true) {
+    #if PPU_CP_ASYNC_ACTIVATED
+
+      static_assert(SizeInBytes == 16,
+        "ppu.cp.async only supports CacheOperation::ReadOnly when access size is 16B.");
+
+      unsigned smem_int_ptr = cutlass_get_smem_pointer(smem_ptr);
+      int src_in_bytes = (pred_guard ? SizeInBytes : 0);
+      cutlass::arch::synclog_emit_cp_async_zfill(__LINE__, smem_int_ptr, global_ptr, pred_guard, SizeInBytes);
+
+      asm volatile(
+#if CUTLASS_ENABLE_L2_PREFETCH
+        "ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_MODIFIER ".shared.global.LLC::128B [%0], [%1], %2, %3;\n" ::"r"(smem_int_ptr),
+#else
+        "ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_MODIFIER ".shared.global [%0], [%1], %2, %3;\n" ::"r"(smem_int_ptr),
+#endif
+        "l"(global_ptr), "n"(SizeInBytes), "r"(src_in_bytes));
+
+    #else
+      using AccessType  = Array<uint8_t, SizeInBytes>;
+
+      if (pred_guard) {
+        *static_cast<AccessType *>(smem_ptr) = *static_cast<AccessType const *>(global_ptr);
+      }
+      else {
+        AccessType zeros;
+        zeros.clear();
+        *static_cast<AccessType *>(smem_ptr) = zeros;
+      }
+    #endif
+  }
+};
+
+/// Partial specialization
+template <>
+struct cp_async_nan<16, CacheOperation::ReadOnly> {
+  static int const kSizeInBytes = 16;
+
+  /// Copy with nan fill
+  CUTLASS_DEVICE
+  cp_async_nan(void *smem_ptr, void const *global_ptr, bool pred_guard) {
+    #if PPU_CP_ASYNC_ACTIVATED
+
+      static __constant__ uint4 OOB_NAN_F16x8 = {OOB_NAN_F16x2, OOB_NAN_F16x2,
+                                                 OOB_NAN_F16x2, OOB_NAN_F16x2};
+
+      unsigned smem_int_ptr = cutlass_get_smem_pointer(smem_ptr);
+      cutlass::arch::synclog_emit_cp_async_nan(__LINE__, smem_int_ptr, global_ptr, pred_guard);
+
+      asm volatile(
+          "{\n"
+          "  .reg .pred p;\n"
+          "  ppu.cmpp.ne.b32 p, %0, 0;\n"
+#if CUTLASS_ENABLE_L2_PREFETCH
+          "  @p ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_PRED_MODIFIER ".shared.global.LLC::128B [%1], [%2], %3;\n"
+#else
+          "  @p ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_PRED_MODIFIER ".shared.global [%1], [%2], %3;\n"
+#endif
+          "  @!p ppu.st.shared.v4.u32 [%1], {%4, %5, %6, %7};\n"
+          "}\n"
+          :
+          : "r"((int)pred_guard), "r"(smem_int_ptr), "l"(global_ptr),
+            "n"(kSizeInBytes), "r"(OOB_NAN_F16x8.x), "r"(OOB_NAN_F16x8.y), "r"(OOB_NAN_F16x8.z),
+            "r"(OOB_NAN_F16x8.w));
+
+    #else
+
+      CUTLASS_UNUSED(smem_ptr);
+      CUTLASS_UNUSED(global_ptr);
+      CUTLASS_UNUSED(pred_guard);
+      CUTLASS_NOT_IMPLEMENTED();
+
+    #endif
+  }
+};
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /// Establishes an ordering w.r.t previously issued cp.async instructions. Does not block.

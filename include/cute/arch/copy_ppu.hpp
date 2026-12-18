@@ -42,6 +42,17 @@
 // ppu1.x always supports async cp path, macro only for possible upper-layer call
 #define CUTE_ARCH_CP_ASYNC_PPU_ENABLED 1
 
+// Use the read-only cache modifier on HGCC 2.3 and later.
+#if defined(__HGGCCC_VER_MAJOR__) && defined(__HGGCCC_VER_MINOR__) && \
+    (__HGGCCC_VER_MAJOR__ > 2 || (__HGGCCC_VER_MAJOR__ == 2 && __HGGCCC_VER_MINOR__ >= 3))
+#define CUTE_PPU_CP_ASYNC_RO_MODIFIER ".cr"
+#else
+#define CUTE_PPU_CP_ASYNC_RO_MODIFIER ".ca"
+#endif
+
+// Use .ca for explicit predicates until HGCC supports @p with .cr.
+#define CUTE_PPU_CP_ASYNC_RO_PRED_MODIFIER ".ca"
+
 namespace cute
 {
 
@@ -297,6 +308,29 @@ struct PPU_CP_ASYNC_CACHEGLOBAL
   }
 };
 
+/// Copy via cp.async with caching in the read-only cache
+template <class TS, class TD = TS>
+struct PPU_CP_ASYNC_CACHEREADONLY
+{
+  using SRegisters = TS[1];
+  using DRegisters = TD[1];
+
+  static_assert(sizeof(TS) == sizeof(TD), "ppu.cp.async requires sizeof(src_value_type) == sizeof(dst_value_type)");
+  static_assert(sizeof(TS) == 4 || sizeof(TS) == 8 || sizeof(TS) == 16, "ppu.cp.async sizeof(TS) is not supported");
+
+  CUTE_HOST_DEVICE static void
+  copy(TS const& gmem_src,
+       TD      & smem_dst)
+  {
+    TS const* gmem_ptr    = &gmem_src;
+    uint32_t smem_int_ptr = cast_smem_ptr_to_uint(&smem_dst);
+    asm volatile("ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_MODIFIER ".shared.global.LLC::128B [%0], [%1], %2;\n"
+        :: "r"(smem_int_ptr),
+           "l"(gmem_ptr),
+           "n"(sizeof(TS)));
+  }
+};
+
 /// Copy via cp.async with caching at all levels
 template <class TS, class TD = TS>
 struct PPU_CP_ASYNC_CACHEALWAYS_ZFILL
@@ -346,6 +380,36 @@ struct PPU_CP_ASYNC_CACHEGLOBAL_ZFILL
     uint32_t smem_int_ptr = cast_smem_ptr_to_uint(&smem_dst);
     int src_size = pred ? sizeof(TS) : 0;
     asm volatile("ppu.cp.async.cg.shared.global.LLC::128B [%0], [%1], %2, %3;\n"
+        :: "r"(smem_int_ptr),
+           "l"(gmem_ptr),
+           "n"(sizeof(TS)),
+           "r"(src_size));
+  }
+};
+
+/// Copy via cp.async with caching in the read-only cache
+template <class TS, class TD = TS>
+struct PPU_CP_ASYNC_CACHEREADONLY_ZFILL
+{
+  using SRegisters = TS[1];
+  using DRegisters = TD[1];
+
+  static_assert(sizeof(TS) == sizeof(TD), "ppu.cp.async requires sizeof(src_value_type) == sizeof(dst_value_type)");
+#ifdef __HGGCCC__
+  static_assert(sizeof(TS) == 4 || sizeof(TS) == 8 || sizeof(TS) == 16, "ppu.cp.async sizeof(TS) is not supported");
+#else
+  static_assert(sizeof(TS) == 16, "ppu.cp.async sizeof(TS) is not supported");
+#endif
+
+  CUTE_HOST_DEVICE static void
+  copy(TS const& gmem_src,
+       TD      & smem_dst,
+       bool      pred)
+  {
+    TS const* gmem_ptr    = &gmem_src;
+    uint32_t smem_int_ptr = cast_smem_ptr_to_uint(&smem_dst);
+    int src_size = pred ? sizeof(TS) : 0;
+    asm volatile("ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_MODIFIER ".shared.global.LLC::128B [%0], [%1], %2, %3;\n"
         :: "r"(smem_int_ptr),
            "l"(gmem_ptr),
            "n"(sizeof(TS)),
