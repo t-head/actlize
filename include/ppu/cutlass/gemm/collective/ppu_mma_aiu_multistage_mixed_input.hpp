@@ -136,12 +136,12 @@ public:
   using GmemTiledCopyA = GmemTiledCopyA_;
   using GmemTiledCopyB = GmemTiledCopyB_;
   using GmemTiledCopyScale = decltype(
-    make_tiled_copy(Copy_Atom<PPU_CP_ASYNC_CACHEGLOBAL<cute::uint128_t>, NonVoidElementScale>{},
+    make_tiled_copy(Copy_Atom<PPU_CP_ASYNC_CACHEREADONLY<cute::uint128_t>, NonVoidElementScale>{},
                     Layout<Shape <_16,_8>,
                            Stride< _8,_1>>{},
                     Layout<Shape < _8,_1>>{}));
   using GmemTiledCopyZero = decltype(
-    make_tiled_copy(Copy_Atom<PPU_CP_ASYNC_CACHEGLOBAL<cute::uint128_t>, NonVoidElementZero>{},
+    make_tiled_copy(Copy_Atom<PPU_CP_ASYNC_CACHEREADONLY<cute::uint128_t>, NonVoidElementZero>{},
                     Layout<Shape <_16,_8>,
                            Stride< _8,_1>>{},
                     Layout<Shape < _8,_1>>{}));
@@ -330,13 +330,13 @@ public:
     }
 
     if constexpr (ModeHasScales) {
-      p.gmem_tiled_copy_scale = make_tiled_copy(Copy_Atom<PPU_CP_ASYNC_CACHEGLOBAL<cute::uint128_t>, NonVoidElementScale>{},
+      p.gmem_tiled_copy_scale = make_tiled_copy(Copy_Atom<PPU_CP_ASYNC_CACHEREADONLY<cute::uint128_t>, NonVoidElementScale>{},
                     Layout<Shape <_16,_8>,
                            Stride< _8,_1>>{},
                     Layout<Shape < _8,_1>>{});
       p.ptr_S = reinterpret_cast<NonVoidElementScale const*>(args.ptr_S);
       if constexpr (KernelConversionMode == ConversionMode::ConvertAndScaleWithZero) {
-        p.gmem_tiled_copy_zero = make_tiled_copy(Copy_Atom<PPU_CP_ASYNC_CACHEGLOBAL<cute::uint128_t>, NonVoidElementZero>{},
+        p.gmem_tiled_copy_zero = make_tiled_copy(Copy_Atom<PPU_CP_ASYNC_CACHEREADONLY<cute::uint128_t>, NonVoidElementZero>{},
                     Layout<Shape <_16,_8>,
                            Stride< _8,_1>>{},
                     Layout<Shape < _8,_1>>{});

@@ -178,13 +178,13 @@ template<
   using CopyInstA = typename platform::conditional<
     AlignmentA < MaxAlignmentA,
     UniversalCopy<ElementA>,
-    PPU_CP_ASYNC_CACHEGLOBAL<cute::uint128_t>
+    PPU_CP_ASYNC_CACHEREADONLY<cute::uint128_t>
   >::type;
 
   using CopyInstB = typename platform::conditional<
     AlignmentB < MaxAlignmentB,
     UniversalCopy<ElementB>,
-    PPU_CP_ASYNC_CACHEGLOBAL<cute::uint128_t>
+    PPU_CP_ASYNC_CACHEREADONLY<cute::uint128_t>
   >::type;
 
   using GemmOperandA = DefaultGemm_TensorOpPPU0010_Operand<ElementA, TransA, AlignmentA, typename platform::conditional<TransA, Int<BlockM>, Int<BlockK>>::type, ThreadNum, CopyInstA>;

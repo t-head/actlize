@@ -96,12 +96,12 @@ struct DefaultMmaWithReduction {
 
   static cutlass::arch::CacheOperation::Kind const CacheOpA =
       ((sizeof_bits<ElementA>::value * kAlignmentA) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
 
   static cutlass::arch::CacheOperation::Kind const CacheOpB =
       ((sizeof_bits<ElementB>::value * kAlignmentB) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
 
   // Define the MmaCore components
