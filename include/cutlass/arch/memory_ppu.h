@@ -40,6 +40,17 @@
   #define PPU_CP_ASYNC_ACTIVATED 0
 #endif
 
+// Use the read-only cache modifier on HGCC 2.3 and later.
+#if defined(__HGGCCC_VER_MAJOR__) && defined(__HGGCCC_VER_MINOR__) && \
+    (__HGGCCC_VER_MAJOR__ > 2 || (__HGGCCC_VER_MAJOR__ == 2 && __HGGCCC_VER_MINOR__ >= 3))
+#define CUTE_PPU_CP_ASYNC_RO_MODIFIER ".cr"
+#else
+#define CUTE_PPU_CP_ASYNC_RO_MODIFIER ".ca"
+#endif
+
+// Use .ca for explicit predicates until HGCC supports @p with .cr.
+#define CUTE_PPU_CP_ASYNC_RO_PRED_MODIFIER ".ca"
+
 namespace cutlass {
 namespace arch {
 
@@ -963,6 +974,111 @@ struct cp_async_nan<16, CacheOperation::Global, is_elem_fp32> {
           "  @p ppu.cp.async.cg.shared.global.LLC::128B [%1], [%2], %3;\n"
 #else
           "  @p ppu.cp.async.cg.shared.global [%1], [%2], %3;\n"
+#endif
+          "  @!p ppu.st.shared.v4.u32 [%1], {%4, %5, %6, %7};\n"
+          "}\n"
+          :
+          : "r"((int)pred_guard), "r"(smem_int_ptr), "l"(global_ptr),
+            "n"(kSizeInBytes), "r"(OOB_NAN.x), "r"(OOB_NAN.y), "r"(OOB_NAN.z),
+            "r"(OOB_NAN.w));
+
+    #else
+
+      CUTLASS_UNUSED(smem_ptr);
+      CUTLASS_UNUSED(global_ptr);
+      CUTLASS_UNUSED(pred_guard);
+      CUTLASS_NOT_IMPLEMENTED();
+
+    #endif
+  }
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+/// Partial specialization
+template <
+    /// Size of the access in bytes
+    int SizeInBytes>
+struct cp_async<SizeInBytes, CacheOperation::ReadOnly> {
+
+  /// Copy
+  CUTLASS_DEVICE
+  cp_async(void *smem_ptr, void const *global_ptr, bool pred_guard = true) {
+    #if PPU_CP_ASYNC_ACTIVATED
+
+      static_assert(SizeInBytes == 16,
+        "ppu.cp.async only supports CacheOperation::ReadOnly when access size is 16B.");
+
+      unsigned smem_int_ptr = cutlass_get_smem_pointer(smem_ptr);
+
+      asm volatile(
+          "{\n"
+          "  .reg .pred p;\n"
+          "  ppu.cmpp.ne.b32 p, %0, 0;\n"
+          "  @p ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_PRED_MODIFIER ".shared.global [%1], [%2], %3;\n"
+          "}\n" ::"r"((int)pred_guard),
+          "r"(smem_int_ptr), "l"(global_ptr), "n"(SizeInBytes));
+
+    #else
+      if (pred_guard) {
+        __pipeline_memcpy_async(smem_ptr, global_ptr, SizeInBytes, 0);
+      }
+    #endif
+  }
+};
+
+template <
+    /// Size of the access in bytes
+    int SizeInBytes>
+struct cp_async_zfill<SizeInBytes, CacheOperation::ReadOnly> {
+
+  /// Copy with zero fill
+  CUTLASS_DEVICE
+  cp_async_zfill(void *smem_ptr, void const *global_ptr, bool pred_guard = true) {
+    #if PPU_CP_ASYNC_ACTIVATED
+
+      static_assert(SizeInBytes == 16,
+        "ppu.cp.async only supports CacheOperation::ReadOnly when access size is 16B.");
+
+      unsigned smem_int_ptr = cutlass_get_smem_pointer(smem_ptr);
+      int src_in_bytes = (pred_guard ? SizeInBytes : 0);
+
+      asm volatile(
+        "ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_MODIFIER ".shared.global [%0], [%1], %2, %3;\n" ::"r"(smem_int_ptr),
+        "l"(global_ptr), "n"(SizeInBytes), "r"(src_in_bytes));
+
+    #else
+      using AccessType  = Array<uint8_t, SizeInBytes>;
+
+      int zfill_bytes = (pred_guard ? 0 : SizeInBytes);
+      __ppu_pipeline_memcpy_async_zfill(smem_ptr, global_ptr, SizeInBytes, zfill_bytes);
+    #endif
+  }
+};
+
+/// Partial specialization for loading 32b/16b with read-only caching
+template <bool is_elem_fp32>
+struct cp_async_nan<16, CacheOperation::ReadOnly, is_elem_fp32> {
+  static int const kSizeInBytes = 16;
+
+  /// Copy with nan fill
+  CUTLASS_DEVICE
+  cp_async_nan(void *smem_ptr, void const *global_ptr, bool pred_guard) {
+    #if PPU_CP_ASYNC_ACTIVATED
+      static const uint32_t OOB_NAN_VALUE = is_elem_fp32 ? OOB_NAN_FP32 : OOB_NAN_F16x2;
+      static __constant__ uint4 OOB_NAN = {OOB_NAN_VALUE,  OOB_NAN_VALUE,
+                                           OOB_NAN_VALUE,  OOB_NAN_VALUE};
+
+      unsigned smem_int_ptr = cutlass_get_smem_pointer(smem_ptr);
+
+      asm volatile(
+          "{\n"
+          "  .reg .pred p;\n"
+          "  ppu.cmpp.ne.b32 p, %0, 0;\n"
+#if CUTLASS_ENABLE_L2_PREFETCH
+          "  @p ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_PRED_MODIFIER ".shared.global.LLC::128B [%1], [%2], %3;\n"
+#else
+          "  @p ppu.cp.async" CUTE_PPU_CP_ASYNC_RO_PRED_MODIFIER ".shared.global [%1], [%2], %3;\n"
 #endif
           "  @!p ppu.st.shared.v4.u32 [%1], {%4, %5, %6, %7};\n"
           "}\n"

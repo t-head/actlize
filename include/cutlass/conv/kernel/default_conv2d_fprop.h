@@ -302,7 +302,7 @@ struct DefaultConv2dFprop <
     arch::CacheOperation::Always,
     IteratorB,
     SmemIteratorB,
-    arch::CacheOperation::Global,
+    arch::CacheOperation::ReadOnly,
     MmaPolicy,
     Stages
   >;
@@ -659,11 +659,11 @@ struct DefaultConv2dFprop <
 
   static cutlass::arch::CacheOperation::Kind const CacheOpA =
       ((sizeof_bits<ElementA>::value * AlignmentA) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
   static cutlass::arch::CacheOperation::Kind const CacheOpB =
       ((sizeof_bits<ElementB>::value * AlignmentB) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
 
   static bool const SkipWarps =
@@ -797,7 +797,7 @@ struct DefaultConv2dFprop <
     arch::CacheOperation::Always,
     IteratorB,
     SmemIteratorB,
-    arch::CacheOperation::Global,
+    arch::CacheOperation::ReadOnly,
     MmaPolicy,
     Stages
   >;
@@ -1749,11 +1749,11 @@ struct DefaultConv2dFpropSmallChannel <
 
   static cutlass::arch::CacheOperation::Kind const CacheOpA =
       ((sizeof_bits<ElementA>::value * AlignmentA) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
   static cutlass::arch::CacheOperation::Kind const CacheOpB =
       ((sizeof_bits<ElementB>::value * AlignmentB) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
 
   // Define the Mma
