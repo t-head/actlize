@@ -263,14 +263,14 @@ template<
   using CopyInstA = typename platform::conditional<
     DisableCpAsync,
     UniversalCopy<AlignmentTypeA>,
-    PPU_CP_ASYNC_CACHEGLOBAL<AlignmentTypeA>
+    PPU_CP_ASYNC_CACHEREADONLY<AlignmentTypeA>
   >::type;
 
   using AlignmentTypeB = cute::uint_byte_t<static_cast<int>(sizeof(ElementB)) * AlignmentB>;
   using CopyInstB = typename platform::conditional<
     DisableCpAsync,
     UniversalCopy<AlignmentTypeB>,
-    PPU_CP_ASYNC_CACHEGLOBAL<AlignmentTypeB>
+    PPU_CP_ASYNC_CACHEREADONLY<AlignmentTypeB>
   >::type;
   using GemmOperandA = DefaultGemm_TensorOpPPU_Operand<ElementA, TransA, AlignmentA, typename platform::conditional<TransA, Int<BlockM>, Int<BlockK>>::type, ThreadNum, CopyInstA>;
   using GemmOperandB = DefaultGemm_TensorOpPPU_Operand<ElementB, TransB, AlignmentB, typename platform::conditional<TransB, Int<BlockN>, Int<BlockK>>::type, ThreadNum, CopyInstB>;

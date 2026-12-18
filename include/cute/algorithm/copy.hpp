@@ -125,7 +125,7 @@ copy_if(AutoCopyAsync                const& cpy,
     if constexpr (is_gmem<SrcEngine>::value && is_smem<DstEngine>::value &&
                   sizeof(SrcType) == sizeof(DstType)) {
       if constexpr (is_const_v<SrcElemWithConst> && sizeof(SrcType) == 16) {
-          return PPU_CP_ASYNC_CACHEGLOBAL<SrcType,DstType>{};
+          return PPU_CP_ASYNC_CACHEREADONLY<SrcType,DstType>{};
       } else if constexpr (sizeof(SrcType) == 4 || sizeof(SrcType) == 8 || sizeof(SrcType) == 16) {
           return PPU_CP_ASYNC_CACHEALWAYS<SrcType,DstType>{};
       } else {
