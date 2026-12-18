@@ -159,7 +159,7 @@ struct DefaultConv3dDgrad <
     arch::CacheOperation::Always,
     IteratorB,
     SmemIteratorB,
-    arch::CacheOperation::Global,
+    arch::CacheOperation::ReadOnly,
     MmaPolicy,
     Stages 
   >;
@@ -269,7 +269,7 @@ struct DefaultConv3dDgrad <
     arch::CacheOperation::Always,
     IteratorB,
     SmemIteratorB,
-    arch::CacheOperation::Global,
+    arch::CacheOperation::ReadOnly,
     MmaPolicy,
     Stages 
   >;

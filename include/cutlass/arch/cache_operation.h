@@ -58,7 +58,9 @@ struct CacheOperation {
     /// Write back at all coherent levels
     WriteBack,
     /// Write through to system memory
-    WriteThrough
+    WriteThrough,
+    /// Cache in the read-only cache
+    ReadOnly
   };
 };
 

@@ -239,7 +239,7 @@ struct DefaultSparseMmaCore<Shape_, WarpShape_, InstructionShape_, ElementA_,
 
   /// Cache operation of operand E
   static cutlass::arch::CacheOperation::Kind const kCacheOpE =
-      cutlass::arch::CacheOperation::Global;
+      cutlass::arch::CacheOperation::ReadOnly;
 
   static int const kInterleavedE = MmaTensorOp::kInterleaved;
   static int const kMetaSizeInBits = MmaTensorOp::kMetaSizeInBits;
@@ -426,7 +426,7 @@ struct DefaultSparseMmaCore<Shape_, WarpShape_, InstructionShape_, ElementA_,
 
   /// Cache operation of operand E
   static cutlass::arch::CacheOperation::Kind const kCacheOpE =
-      cutlass::arch::CacheOperation::Global;
+      cutlass::arch::CacheOperation::ReadOnly;
 
   static int const kInterleavedE = MmaTensorOp::kInterleaved;
   static int const kMetaSizeInBits = MmaTensorOp::kMetaSizeInBits;
@@ -609,7 +609,7 @@ struct DefaultSparseMmaCore<Shape_, WarpShape_, InstructionShape_, ElementA_,
 
   /// Cache operation of operand E
   static cutlass::arch::CacheOperation::Kind const kCacheOpE =
-      cutlass::arch::CacheOperation::Global;
+      cutlass::arch::CacheOperation::ReadOnly;
 
   static int const kInterleavedE = MmaTensorOp::kInterleaved;
   static int const kMetaSizeInBits = MmaTensorOp::kMetaSizeInBits;
@@ -783,7 +783,7 @@ struct DefaultSparseMmaCore<Shape_, WarpShape_, InstructionShape_, ElementA_,
 
   /// Cache operation of operand E
   static cutlass::arch::CacheOperation::Kind const kCacheOpE =
-      cutlass::arch::CacheOperation::Global;
+      cutlass::arch::CacheOperation::ReadOnly;
 
   static int const kInterleavedE = MmaTensorOp::kInterleaved;
   static int const kMetaSizeInBits = MmaTensorOp::kMetaSizeInBits;

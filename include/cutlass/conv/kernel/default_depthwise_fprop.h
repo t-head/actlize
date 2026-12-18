@@ -359,12 +359,12 @@ struct DefaultDepthwiseDirect2dConvFprop <
   using ThreadOutputShape = typename MmaCore::ThreadOutputShape;
   static cutlass::arch::CacheOperation::Kind const CacheOpA =
       ((sizeof_bits<ElementA>::value * AlignmentA) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
 
   static cutlass::arch::CacheOperation::Kind const CacheOpB =
       ((sizeof_bits<ElementB>::value * AlignmentB) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
 
   // Define the epilogue
@@ -537,12 +537,12 @@ struct DefaultDepthwiseDirect2dConvFprop <
   using ThreadOutputShape = typename MmaCore::ThreadOutputShape;
   static cutlass::arch::CacheOperation::Kind const CacheOpA =
       ((sizeof_bits<ElementA>::value * AlignmentA) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
 
   static cutlass::arch::CacheOperation::Kind const CacheOpB =
       ((sizeof_bits<ElementB>::value * AlignmentB) == 128)
-          ? cutlass::arch::CacheOperation::Global
+          ? cutlass::arch::CacheOperation::ReadOnly
           : cutlass::arch::CacheOperation::Always;
 
   // Define the epilogue
