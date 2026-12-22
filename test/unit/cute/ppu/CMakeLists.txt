@@ -31,16 +31,23 @@ add_custom_target(
   cutlass_test_unit_cute_ppu
   DEPENDS
   cutlass_test_unit_cute_ppu_aiu_load
+  cutlass_test_unit_cute_ppu0015_aiu_load
 )
 
 add_custom_target(
   test_unit_cute_ppu
   DEPENDS
   test_unit_cute_ppu_aiu_load
+  test_unit_cute_ppu0015_aiu_load
 )
 
 cutlass_test_unit_add_executable(
   cutlass_test_unit_cute_ppu_aiu_load
   aiu_load_vreg.cu
+)
+
+cutlass_test_unit_add_executable(
+  cutlass_test_unit_cute_ppu0015_aiu_load
+  aiu_load_ppu0015.cu
 )
 

@@ -33,16 +33,22 @@
 #pragma once
 
 #include <cute/arch/copy_ppu.hpp>
+#include <cute/arch/copy_ppu0015_aiu.hpp>
 #include <cute/atom/copy_traits.hpp>
+#include <cute/ppu_tensor_mix.hpp>
 
 #include <cute/layout.hpp>
 
 namespace cute
 {
 
-template <class NumBitsPerAIU, typename Element, bool Trans, int CUBE_H, int CUBE_W, bool Swzl>
-struct Copy_Traits<PPU0015_AIU_LOAD<NumBitsPerAIU, Element, Trans, CUBE_H, CUBE_W, Swzl>>
+template <class NumBitsPerAIU, typename Element, bool Trans, int CUBE_H, int CUBE_W, bool Swzl, int CachePolicy>
+struct Copy_Traits<PPU0015_AIU_LOAD<NumBitsPerAIU, Element, Trans, CUBE_H, CUBE_W, Swzl, CachePolicy>>
 {
+  static_assert(CachePolicy == PPU0015AiuCachePolicy::Default ||
+                CachePolicy == PPU0015AiuCachePolicy::Streaming,
+                "Unsupported PPU0015 AIU cache policy: expected 1 (default/kp1) or 3 (streaming/.rt/kp3)");
+
   using ThrID   = Layout<_1>;
 
   // Map from (src-thr,src-val) to bit
@@ -62,7 +68,7 @@ struct Copy_Traits<PPU0015_AIU_LOAD<NumBitsPerAIU, Element, Trans, CUBE_H, CUBE_
   copy_unpack_(void *dst_ptr, const void *src_ptr,
                Coord const& src_coord, seq<Is...>) const
   {
-    PPU0015_AIU_LOAD<NumBitsPerAIU, Element, Trans, CUBE_H, CUBE_W, Swzl>::copy(dst_ptr, src_ptr, desc_, get<Is>(src_coord)...);
+    PPU0015_AIU_LOAD<NumBitsPerAIU, Element, Trans, CUBE_H, CUBE_W, Swzl, CachePolicy>::copy(dst_ptr, src_ptr, desc_, get<Is>(src_coord)...);
   }
 
   template <class TS, class SLayout,
