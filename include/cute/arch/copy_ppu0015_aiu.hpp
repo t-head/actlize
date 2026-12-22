@@ -55,11 +55,35 @@ namespace cute
 //   }
 // };
 
-template <class NumBitsPerTMA, int ElemSize, int CUBE_H, int CUBE_W, bool Swzl=true>
+// L2 cache keep-policy for PPU0015 AIU 2D bulk-tensor loads:
+//   Default   (1): cached load (kp1)
+//   Streaming (3): streaming / .rt load (kp3)
+struct PPU0015AiuCachePolicy {
+  static constexpr int Default   = 1;
+  static constexpr int Streaming = 3;
+};
+
+#define CUTE_PPU0015_AIU_LOAD_2D_ASM(MODIFIERS)                                   \
+  asm volatile(                                                                   \
+    "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile." MODIFIERS               \
+    "[%0], [%1], {%2, %3, %4}, {%5, %6, %7}, {%8, %9}, {%10, %11, %12}, %13;\n"   \
+    :: "r"(smem_ptr), "l"(gmem_ptr),                                              \
+       "r"(desc.dim_w), "r"(desc.dim_h), "r"(1),                                  \
+       "r"(CUBE_W), "r"(CUBE_H), "r"(1),                                          \
+       "l"(tensor_stride_w), "l"(tensor_stride_n),                                \
+       "r"(coord_w), "r"(coord_h), "r"(0),                                        \
+       "r"(swzl_mode)                                                             \
+  )
+
+template <class NumBitsPerTMA, int ElemSize, int CUBE_H, int CUBE_W, bool Swzl = true,
+          int CachePolicy = PPU0015AiuCachePolicy::Default>
 struct PPU0015_AIU_LOAD_IMPL;
 
-template <class NumBitsPerTMA, int CUBE_H, int CUBE_W, bool Swzl>
-struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 8, CUBE_H, CUBE_W, Swzl> {
+template <class NumBitsPerTMA, int CUBE_H, int CUBE_W, bool Swzl, int CachePolicy>
+struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 8, CUBE_H, CUBE_W, Swzl, CachePolicy> {
+  static_assert(CachePolicy == PPU0015AiuCachePolicy::Default ||
+                CachePolicy == PPU0015AiuCachePolicy::Streaming,
+                "Unsupported PPU0015 AIU cache policy: expected 1 (default/kp1) or 3 (streaming/.rt/kp3)");
 
   static constexpr int swzl_mode = CUBE_W * 1 == 128 ? 0 : 1;
 
@@ -67,46 +91,30 @@ struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 8, CUBE_H, CUBE_W, Swzl> {
     #if defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150
       uint64_t tensor_stride_w = desc.stride_w * 1;
       uint64_t tensor_stride_n = tensor_stride_w * desc.dim_h;
-      if constexpr(Swzl) {
-        asm volatile(
-          "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.LLC::128B.padz.swzl.b8"
-          "[%0], [%1], {%2, %3, %4}, {%5, %6, %7}, {%8, %9}, {%10, %11, %12}, %13;\n"
-          :: "r"(smem_ptr), "l"(gmem_ptr),
-            "r"(desc.dim_w), "r"(desc.dim_h), "r"(1),
-            "r"(CUBE_W), "r"(CUBE_H), "r"(1),
-            "l"(tensor_stride_w), "l"(tensor_stride_n),
-            "r"(coord_w), "r"(coord_h), "r"(0),
-            "r"(swzl_mode)
-        );
+      if constexpr (Swzl) {
+        if constexpr (CachePolicy == PPU0015AiuCachePolicy::Streaming) {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("rt.LLC::128B.padz.swzl.b8");
+        } else {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("LLC::128B.padz.swzl.b8");
+        }
       } else {
-        asm volatile(
-          "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.linear.b8"
-          "[%0], [%1], {%2, %3, %4}, {%5, %6, %7}, {%8, %9}, {%10, %11, %12}, %13;\n"
-          :: "r"(smem_ptr), "l"(gmem_ptr),
-            "r"(desc.dim_w), "r"(desc.dim_h), "r"(1),
-            "r"(CUBE_W), "r"(CUBE_H), "r"(1),
-            "l"(tensor_stride_w), "l"(tensor_stride_n),
-            "r"(coord_w), "r"(coord_h), "r"(0),
-            "r"(swzl_mode)
-        );
+        if constexpr (CachePolicy == PPU0015AiuCachePolicy::Streaming) {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("rt.padz.linear.b8");
+        } else {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("padz.linear.b8");
+        }
       }
-      // if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {
-      //   printf("==========\n");
-      //   printf("smem_ptr: %ld\n", smem_ptr);
-      //   printf("dim: %d, %d\n", desc.dim_h, desc.dim_w);
-      //   printf("cube: %d, %d\n", CUBE_H, CUBE_W);
-      //   printf("stride: %ld\n", tensor_stride_w);
-      //   printf("coord: %d, %d\n", coord_h, coord_w);
-      //   printf("swzl_mode: %d\n", swzl_mode);
-      // }
     #else
         CUTE_INVALID_CONTROL_PATH("Support for AIU_LOAD has not been enabled for PPU0015_AIU_LOAD_IMPL");
     #endif
   }
 };
 
-template <class NumBitsPerTMA, int CUBE_H, int CUBE_W, bool Swzl>
-struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 16, CUBE_H, CUBE_W, Swzl> {
+template <class NumBitsPerTMA, int CUBE_H, int CUBE_W, bool Swzl, int CachePolicy>
+struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 16, CUBE_H, CUBE_W, Swzl, CachePolicy> {
+  static_assert(CachePolicy == PPU0015AiuCachePolicy::Default ||
+                CachePolicy == PPU0015AiuCachePolicy::Streaming,
+                "Unsupported PPU0015 AIU cache policy: expected 1 (default/kp1) or 3 (streaming/.rt/kp3)");
 
   static constexpr int swzl_mode = CUBE_W * 2 == 128 ? 0 : 1;
 
@@ -114,28 +122,18 @@ struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 16, CUBE_H, CUBE_W, Swzl> {
     #if defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150
       uint64_t tensor_stride_w = desc.stride_w * 2;
       uint64_t tensor_stride_n = tensor_stride_w * desc.dim_h;
-      if constexpr(Swzl) {
-        asm volatile(
-          "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.LLC::128B.padz.swzl.b16"
-          "[%0], [%1], {%2, %3, %4}, {%5, %6, %7}, {%8, %9}, {%10, %11, %12}, %13;\n"
-          :: "r"(smem_ptr), "l"(gmem_ptr),
-            "r"(desc.dim_w), "r"(desc.dim_h), "r"(1),
-            "r"(CUBE_W), "r"(CUBE_H), "r"(1),
-            "l"(tensor_stride_w), "l"(tensor_stride_n),
-            "r"(coord_w), "r"(coord_h), "r"(0),
-            "r"(swzl_mode)
-        );
+      if constexpr (Swzl) {
+        if constexpr (CachePolicy == PPU0015AiuCachePolicy::Streaming) {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("rt.LLC::128B.padz.swzl.b16");
+        } else {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("LLC::128B.padz.swzl.b16");
+        }
       } else {
-        asm volatile(
-          "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.linear.b16"
-          "[%0], [%1], {%2, %3, %4}, {%5, %6, %7}, {%8, %9}, {%10, %11, %12}, %13;\n"
-          :: "r"(smem_ptr), "l"(gmem_ptr),
-            "r"(desc.dim_w), "r"(desc.dim_h), "r"(1),
-            "r"(CUBE_W), "r"(CUBE_H), "r"(1),
-            "l"(tensor_stride_w), "l"(tensor_stride_n),
-            "r"(coord_w), "r"(coord_h), "r"(0),
-            "r"(swzl_mode)
-        );
+        if constexpr (CachePolicy == PPU0015AiuCachePolicy::Streaming) {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("rt.padz.linear.b16");
+        } else {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("padz.linear.b16");
+        }
       }
     #else
         CUTE_INVALID_CONTROL_PATH("Support for AIU_LOAD has not been enabled for PPU0015_AIU_LOAD_IMPL");
@@ -143,43 +141,30 @@ struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 16, CUBE_H, CUBE_W, Swzl> {
   }
 };
 
-template <class NumBitsPerTMA, int CUBE_H, int CUBE_W, bool Swzl>
-struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 32, CUBE_H, CUBE_W, Swzl> {
+template <class NumBitsPerTMA, int CUBE_H, int CUBE_W, bool Swzl, int CachePolicy>
+struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 32, CUBE_H, CUBE_W, Swzl, CachePolicy> {
+  static_assert(CachePolicy == PPU0015AiuCachePolicy::Default ||
+                CachePolicy == PPU0015AiuCachePolicy::Streaming,
+                "Unsupported PPU0015 AIU cache policy: expected 1 (default/kp1) or 3 (streaming/.rt/kp3)");
 
   static constexpr int swzl_mode = CUBE_W * 4 == 128 ? 0 : 1;
 
   CUTE_HOST_DEVICE void operator()(void *smem_ptr, const void* gmem_ptr, AiuDesc desc, int coord_w, int coord_h, int coord_n) {
-#if 0
-    if (cute::thread(0, 0)) {
-      printf("    AIU_LOAD, gmem_ptr = %p, smem_ptr = %p, dim_[h,w] = [%d,%d], cube_[h,w] = [%d,%d], coord_[h,w,n] = [%d,%d,%d], swzl = %d, stride = %d\n",
-              gmem_ptr, smem_ptr, desc.dim_h, desc.dim_w, CUBE_H, CUBE_W, coord_h, coord_w, coord_n, int(Swzl), desc.stride_w);
-    }
-#endif
     #if defined(__HGGC_ARCH__) && __HGGC_ARCH__ >= 150
       uint64_t tensor_stride_w = desc.stride_w * 4;
       uint64_t tensor_stride_n = tensor_stride_w * desc.dim_h;
-      if constexpr(Swzl) {
-        asm volatile(
-          "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.LLC::128B.padz.swzl.b32"
-          "[%0], [%1], {%2, %3, %4}, {%5, %6, %7}, {%8, %9}, {%10, %11, %12}, %13;\n"
-          :: "r"(smem_ptr), "l"(gmem_ptr),
-            "r"(desc.dim_w), "r"(desc.dim_h), "r"(1),
-            "r"(CUBE_W), "r"(CUBE_H), "r"(1),
-            "l"(tensor_stride_w), "l"(tensor_stride_n),
-            "r"(coord_w), "r"(coord_h), "r"(0),
-            "r"(swzl_mode)
-        );
+      if constexpr (Swzl) {
+        if constexpr (CachePolicy == PPU0015AiuCachePolicy::Streaming) {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("rt.LLC::128B.padz.swzl.b32");
+        } else {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("LLC::128B.padz.swzl.b32");
+        }
       } else {
-        asm volatile(
-          "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.linear.b32"
-          "[%0], [%1], {%2, %3, %4}, {%5, %6, %7}, {%8, %9}, {%10, %11, %12}, %13;\n"
-          :: "r"(smem_ptr), "l"(gmem_ptr),
-            "r"(desc.dim_w), "r"(desc.dim_h), "r"(1),
-            "r"(CUBE_W), "r"(CUBE_H), "r"(1),
-            "l"(tensor_stride_w), "l"(tensor_stride_n),
-            "r"(coord_w), "r"(coord_h), "r"(0),
-            "r"(swzl_mode)
-        );
+        if constexpr (CachePolicy == PPU0015AiuCachePolicy::Streaming) {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("rt.padz.linear.b32");
+        } else {
+          CUTE_PPU0015_AIU_LOAD_2D_ASM("padz.linear.b32");
+        }
       }
     #else
         CUTE_INVALID_CONTROL_PATH("Support for AIU_LOAD has not been enabled for PPU0015_AIU_LOAD_IMPL");
@@ -187,26 +172,37 @@ struct PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, 32, CUBE_H, CUBE_W, Swzl> {
   }
 };
 
-template <class NumBitsPerTMA, typename Element, bool Trans, int CUBE_H, int CUBE_W, bool Swzl = true>
+#undef CUTE_PPU0015_AIU_LOAD_2D_ASM
+
+template <class NumBitsPerTMA, typename Element, bool Trans, int CUBE_H, int CUBE_W, bool Swzl = true,
+          int CachePolicy = PPU0015AiuCachePolicy::Default>
 struct PPU0015_AIU_LOAD;
 
-template <class NumBitsPerTMA, typename Element, int CUBE_H, int CUBE_W, bool Swzl>
-struct PPU0015_AIU_LOAD<NumBitsPerTMA, Element, false, CUBE_H, CUBE_W, Swzl>
+template <class NumBitsPerTMA, typename Element, int CUBE_H, int CUBE_W, bool Swzl, int CachePolicy>
+struct PPU0015_AIU_LOAD<NumBitsPerTMA, Element, false, CUBE_H, CUBE_W, Swzl, CachePolicy>
 {
+  static_assert(CachePolicy == PPU0015AiuCachePolicy::Default ||
+                CachePolicy == PPU0015AiuCachePolicy::Streaming,
+                "Unsupported PPU0015 AIU cache policy: expected 1 (default/kp1) or 3 (streaming/.rt/kp3)");
+
   CUTE_HOST_DEVICE static void
   copy(void *smem_ptr, const void* gmem_ptr, AiuDesc desc, int coord_w, int coord_h, int coord_n = 0)
   {
-    PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, sizeof_bits<Element>::value, CUBE_H, CUBE_W, Swzl>()(smem_ptr, gmem_ptr, desc, coord_w, coord_h, coord_n);
+    PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, sizeof_bits<Element>::value, CUBE_H, CUBE_W, Swzl, CachePolicy>()(smem_ptr, gmem_ptr, desc, coord_w, coord_h, coord_n);
   }
 };
 
-template <class NumBitsPerTMA, typename Element, int CUBE_H, int CUBE_W, bool Swzl>
-struct PPU0015_AIU_LOAD<NumBitsPerTMA, Element, true, CUBE_H, CUBE_W, Swzl>
+template <class NumBitsPerTMA, typename Element, int CUBE_H, int CUBE_W, bool Swzl, int CachePolicy>
+struct PPU0015_AIU_LOAD<NumBitsPerTMA, Element, true, CUBE_H, CUBE_W, Swzl, CachePolicy>
 {
+  static_assert(CachePolicy == PPU0015AiuCachePolicy::Default ||
+                CachePolicy == PPU0015AiuCachePolicy::Streaming,
+                "Unsupported PPU0015 AIU cache policy: expected 1 (default/kp1) or 3 (streaming/.rt/kp3)");
+
   CUTE_HOST_DEVICE static void
   copy(void *smem_ptr, const void* gmem_ptr, AiuDesc desc, int coord_h, int coord_w, int coord_n = 0)
   {
-    PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, sizeof_bits<Element>::value, CUBE_H, CUBE_W, Swzl>()(smem_ptr, gmem_ptr, desc, coord_w, coord_h, coord_n);
+    PPU0015_AIU_LOAD_IMPL<NumBitsPerTMA, sizeof_bits<Element>::value, CUBE_H, CUBE_W, Swzl, CachePolicy>()(smem_ptr, gmem_ptr, desc, coord_w, coord_h, coord_n);
   }
 };
 
